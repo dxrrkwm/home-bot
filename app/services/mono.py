@@ -152,6 +152,19 @@ def _next_day(day, today):
     return d
 
 
+def _due(bill, today):
+    # a monthly bill has "day", a one-off one has "date" and is gone once it passed
+    if "date" in bill:
+        d = dt.date.fromisoformat(bill["date"])
+        return d if d >= today else None
+    return _next_day(bill["day"], today)
+
+
+def _paid_bill(r, bills):
+    # the bill itself is not daily spending, it is put aside before its day
+    return any(b.get("match") and b["match"].lower() in r["description"].lower() for b in bills)
+
+
 def allowance(payday, bills, goals_list):
     # how much can go out a day till the salary: the white card at the start of today minus the bills
     # due before payday and the part of the goals with a deadline, split over the days left
@@ -165,12 +178,14 @@ def allowance(payday, bills, goals_list):
     pay = _next_day(payday, today + dt.timedelta(days=1))
     days = (pay - today).days
     spent = -sum(
-        float(r["amount"]) for r in _read_csv().values() if _is_daily_spend(r) and r["time"][:10] == today.isoformat()
+        float(r["amount"])
+        for r in _read_csv().values()
+        if _is_daily_spend(r) and not _paid_bill(r, bills) and r["time"][:10] == today.isoformat()
     )
     reserve = []
     for b in bills:
-        due = _next_day(b["day"], today)
-        if due < pay:
+        due = _due(b, today)
+        if due and due < pay:
             reserve.append({"n": b["name"], "sum": b["sum"], "when": _date(due)})
     start = white["balance"] + spent
     free = start - sum(r["sum"] for r in reserve)
@@ -219,9 +234,9 @@ def till_payday(a, bills, avg):
     first = max(today - dt.timedelta(days=6), (pay.replace(day=1) - dt.timedelta(days=1)).replace(day=pay.day))
     spent = {}
     for r in _read_csv().values():
-        if _is_daily_spend(r) and r["time"][:10] >= first.isoformat():
+        if _is_daily_spend(r) and not _paid_bill(r, bills) and r["time"][:10] >= first.isoformat():
             spent[r["time"][:10]] = spent.get(r["time"][:10], 0) - float(r["amount"])
-    due = {_next_day(b["day"], today).isoformat(): b for b in bills}
+    due = {d.isoformat(): b for b in bills if (d := _due(b, today))}
     days = []
     d = first
     while d <= pay:

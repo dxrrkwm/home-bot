@@ -78,10 +78,16 @@ def deadlines(cfg: dict) -> dict:
 
 
 def bills(cfg: dict) -> list:
-    # monthly payments that leave the white card: rent goes to its jar about the 2nd, the station installment the 13th
+    # payments that leave the white card: rent goes to its jar about the 2nd, the station installment the 13th,
+    # claude the 20th; "date" is a one-off one
     return cfg.get(
         "bills",
-        [{"name": "оренда", "day": 2, "sum": 12000}, {"name": "розстрочка станції", "day": 13, "sum": 4000}],
+        [
+            {"name": "оренда", "day": 2, "sum": 12000},
+            {"name": "розстрочка станції", "day": 13, "sum": 4000},
+            {"name": "Claude", "day": 20, "sum": 1100, "match": "Claude"},
+            {"name": "подарунок Владу", "date": "2026-12-04", "sum": 1500},
+        ],
     )
 
 
