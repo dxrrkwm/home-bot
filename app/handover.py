@@ -1,13 +1,14 @@
 # laptop -> hub over the broker, no files to carry and nobody at the hub pc:
 # - data the laptop collected while it covered for the hub (power log, sleep cache), sent when the hub is back
 # - secrets on demand: python -m app.handover secrets   (.env and the xiaomi session, written on the hub)
+# - settings on demand: python -m app.handover settings (the synced config keys and money marks from the laptop)
 import json
 import sys
 import threading
 import time
 import uuid
 
-from app import relay
+from app import config, relay, sync
 from app.log import log
 from app.paths import ROOT
 from app.services import powerlog
@@ -15,6 +16,7 @@ from app.services import powerlog
 TOPIC = ("handover",)
 ACK = ("handover", "ack")
 SECRETS = [".env", "xiaomi_session.json"]
+SETTINGS = ["money_state.json"]
 SLEEP_CACHE = "sleep_cache.json"
 RESUMED_SINCE_SEC = 2 * 86400  # the start of a cover the agent did not see: look back this far
 
@@ -32,11 +34,23 @@ def send_data(since: float) -> None:
     log(f"handover: на хаб {len(body['power']['samples'])} записів живлення")
 
 
+def _files(names: list) -> dict:
+    return {n: (ROOT / n).read_text(encoding="utf-8") for n in names if (ROOT / n).exists()}
+
+
 def send_secrets(wait: float = 60) -> list | None:
+    return _send(_msg(files=_files(SECRETS)), wait)
+
+
+def send_settings(wait: float = 60) -> list | None:
+    cfg = config.load()
+    return _send(_msg(files=_files(SETTINGS), cfg={k: cfg[k] for k in sync.CONFIG_KEYS if k in cfg}), wait)
+
+
+def _send(msg: dict, wait: float) -> list | None:
     # the hub answers with the names it wrote, None if it did not answer
     got = threading.Event()
     answer = {}
-    msg = _msg(files={n: (ROOT / n).read_text(encoding="utf-8") for n in SECRETS if (ROOT / n).exists()})
 
     def on_ack(a: dict) -> None:
         if a.get("re") == msg["id"]:
@@ -57,9 +71,14 @@ def _receive(msg: dict) -> None:
         return
     written = []
     for name, text in msg.get("files", {}).items():
-        if name in SECRETS:
+        if name in SECRETS + SETTINGS:
             (ROOT / name).write_text(text, encoding="utf-8")
             written.append(name)
+    if keys := {k: v for k, v in msg.get("cfg", {}).items() if k in sync.CONFIG_KEYS}:
+        cfg = config.load()
+        cfg.update(keys)
+        config.save(cfg)
+        written.append("config.json: " + ", ".join(keys))
     if "power" in msg:
         samples, events = powerlog.add(**msg["power"])
         log(f"handover: з ноута +{samples} записів живлення, +{events} подій")
@@ -82,8 +101,8 @@ def start_hub() -> None:
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["secrets"]:
-        files = send_secrets()
-        print(f"хаб записав: {', '.join(files)}" if files else "хаб не відповів (він працює? /where)")
-    else:
-        sys.exit("python -m app.handover secrets")
+    send = {"secrets": send_secrets, "settings": send_settings}.get(sys.argv[1] if len(sys.argv) == 2 else "")
+    if not send:
+        sys.exit("python -m app.handover secrets|settings")
+    files = send()
+    print(f"хаб записав: {'; '.join(files)}" if files else "хаб не відповів (він працює? /where)")
