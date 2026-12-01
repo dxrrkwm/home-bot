@@ -1,5 +1,6 @@
 # the laptop itself: mains or battery, windows power plan, normal / eco / min modes (eco.ps1 next to the bot)
 import ctypes
+import os
 import re
 import subprocess
 
@@ -108,8 +109,17 @@ class LASTINPUTINFO(ctypes.Structure):
     _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
 
 
-def idle_sec() -> int:
-    # since the last key or mouse input in this session
+def user_session() -> bool:
+    # session 0: started at boot before anyone logged on, no desktop and no input to measure
+    sid = ctypes.c_ulong()
+    ctypes.windll.kernel32.ProcessIdToSessionId(os.getpid(), ctypes.byref(sid))
+    return sid.value != 0
+
+
+def idle_sec() -> int | None:
+    # since the last key or mouse input in this session, None when there is no user session
+    if not user_session():
+        return None
     info = LASTINPUTINFO(ctypes.sizeof(LASTINPUTINFO), 0)
     ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info))
     return (ctypes.windll.kernel32.GetTickCount() - info.dwTime) // 1000

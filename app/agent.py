@@ -189,7 +189,7 @@ def _single_instance() -> socket.socket:
 
 def main() -> None:
     lock = _single_instance()  # noqa: F841 keep the port busy while running
-    log("агент: старт")
+    log("агент: старт" if laptop.user_session() else "агент: старт до входу (сесія 0)")
     relay.connect(will=(link.STATE, {"ts": 0}))
     relay.on(link.CALL, _on_call)
     relay.on(link.HUB, lambda msg: msg.get("ts") and _hub.update(ts=msg["ts"]))  # ts 0 is the will

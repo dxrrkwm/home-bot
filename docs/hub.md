@@ -43,6 +43,10 @@ Role: `"role"` in `config.json` (`standalone` / `hub` / `agent`), `python -m app
    (at startup and every 3 min, S4U: works without a logged on user; one UAC prompt). At the end it shows the log tail:
    `старт (hub)` means it runs. It warns if the timezone is not UTC+2 or the PC sleeps on idle.
 3. On the laptop: `python -m app.role agent`, then restart the bot (stop python with `bot.py`, run `watchdog.ps1`).
+   To have the agent running right after boot, before anyone logs on (lamp, laptop state, phone presence),
+   run `toolsegister-agent.ps1` elevated once: a task at startup in session 0 (S4U) and one at logon;
+   `watchdog.ps1 -PreferUser` moves the agent to the user's session on logon and back to session 0 after logoff.
+   In session 0 there is no idle time (`idle` is None), power modes only switch the plan.
 4. In the chat: `/where` shows the machine and whether the laptop is online.
 
 ## Update
