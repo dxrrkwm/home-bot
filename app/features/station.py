@@ -94,6 +94,7 @@ def panel_data(cfg: dict, force: bool = False) -> dict:
     ac, lpct = devices.power()
     stats = powerlog.stats(7) or {"outages": [], "supply": None, "charging": None}
     fact = [(dt.datetime.fromtimestamp(a), dt.datetime.fromtimestamp(b)) for a, b in stats["outages"]]
+    holes = [(dt.datetime.fromtimestamp(a), dt.datetime.fromtimestamp(b)) for a, b in stats.get("unknown", [])]
     plan = [(a, b) for a, b, _ in outage.intervals(cfg.get("outage_group"))]
     today = dt.date.today()
     days = []
@@ -105,6 +106,7 @@ def panel_data(cfg: dict, force: bool = False) -> dict:
                 "w": day.weekday(),
                 "off": _day_segments(fact, day),
                 "plan": _day_segments(plan, day),
+                "gap": _day_segments(holes, day),
             }
         )
 

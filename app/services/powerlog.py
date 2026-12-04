@@ -1,6 +1,7 @@
 # power log: a sample a minute (station, laptop, internet) and events in power.db
 # summary: python -m app.services.powerlog [days]
 
+import bisect
 import datetime as dt
 import sqlite3
 import sys
@@ -123,31 +124,65 @@ def _t(ts: float) -> str:
     return dt.datetime.fromtimestamp(ts).strftime("%d.%m %H:%M")
 
 
-def _outages(samples: list, events: list) -> list[tuple[float, float]]:
-    # laptop events cover the time it slept; laptop on mains right before the station starts
-    # supplying is just plugging into the station, so short breaks are merged
-    points = [(s["ts"], _no_grid(s)) for s in samples]
-    points += [(e["ts"], OUTAGE_EVENTS[e["kind"]]) for e in events if e["kind"] in OUTAGE_EVENTS]
-    out, start = [], None
-    for ts, off in sorted(points, key=lambda p: p[0]):
+STATION_NEAR_SEC = 3 * 60
+
+
+def _points(samples: list, events: list) -> list[tuple[float, bool]]:
+    # what is known about the grid, by time; unknown samples (laptop off, station offline) say nothing.
+    # laptop events count only while the station says nothing: taking the laptop off the station is not an outage
+    points = [(s["ts"], off) for s in samples if (off := _no_grid(s)) is not None]
+    station = [s["ts"] for s in samples if s["station_online"]]
+    for e in events:
+        if e["kind"] not in OUTAGE_EVENTS:
+            continue
+        i = bisect.bisect_left(station, e["ts"] - STATION_NEAR_SEC)
+        if e["kind"].startswith("laptop") and i < len(station) and station[i] < e["ts"] + STATION_NEAR_SEC:
+            continue
+        points.append((e["ts"], OUTAGE_EVENTS[e["kind"]]))
+    return sorted(points, key=lambda p: p[0])
+
+
+def _outages(samples: list, events: list) -> tuple[list, list]:
+    # outages and the holes without any data. an outage ends where the data ends: the light may have come back
+    # anywhere in the hole, so the hole is shown as unknown, not as more hours without light.
+    # laptop on mains right before the station starts supplying is just plugging into the station: merged
+    out, holes, start, last = [], [], None, None
+    for ts, off in _points(samples, events):
+        if last is not None and ts - last > GAP_SEC:
+            holes.append((last, ts))
+            if start is not None:
+                out.append((start, last))
+                start = None
         if off and start is None:
             start = ts
         elif off is False and start is not None:
-            if out and start - out[-1][1] < MERGE_SEC:
+            if out and start - out[-1][1] < MERGE_SEC and not (holes and holes[-1][0] >= out[-1][1]):
                 start = out.pop()[0]
             out.append((start, ts))
             start = None
+        last = ts
     if start is not None:
-        out.append((start, points and max(p[0] for p in points)))
-    return out
+        out.append((start, max(last, time.time()) if time.time() - last < GAP_SEC else last))
+    if last is not None and time.time() - last > GAP_SEC:
+        holes.append((last, time.time()))
+    return out, holes
+
+
+CHARGE_MIN_W = 100  # in ups mode a full station "charges" with what it passes through: not a real charge
 
 
 def _rate(samples: list, mode: str) -> tuple[float, float] | None:
     # % per hour and average watts over continuous stretches of one station mode
     pct = hours = watts = n = 0
     run = []
+
+    def fits(s):
+        return (
+            s and s["station_online"] and s["mode"] == mode and (mode != "charging" or (s["ac_in"] or 0) > CHARGE_MIN_W)
+        )
+
     for s in samples + [None]:
-        if s and s["station_online"] and s["mode"] == mode and (not run or s["ts"] - run[-1]["ts"] <= GAP_SEC):
+        if fits(s) and (not run or s["ts"] - run[-1]["ts"] <= GAP_SEC):
             run.append(s)
             continue
         if len(run) > 1:
@@ -156,8 +191,8 @@ def _rate(samples: list, mode: str) -> tuple[float, float] | None:
         for r in run:
             watts += r["out_w"] if mode == "supply" else r["in_w"]
             n += 1
-        run = [s] if s and s["station_online"] and s["mode"] == mode else []
-    if hours < 0.25:
+        run = [s] if fits(s) else []
+    if hours < 0.25 or not pct:
         return None
     return pct / hours, watts / n
 
@@ -166,18 +201,20 @@ def stats(days: int = 7) -> dict | None:
     samples, events = _rows(time.time() - days * 86400)
     if not samples:
         return None
-    outages = _outages(samples, events)
+    outages, holes = _outages(samples, events)
+    known = _points(samples, events)
     kinds = {}
     for e in events:
         kinds[e["kind"]] = kinds.get(e["kind"], 0) + 1
     return {
         "since": samples[0]["ts"],
         "outages": outages,
+        "unknown": holes,
         "supply": _rate(samples, "supply"),
         "charging": _rate(samples, "charging"),
         "idle": _rate(samples, "idle"),
         "events": kinds,
-        "ongoing": bool(_no_grid(samples[-1])) and time.time() - samples[-1]["ts"] < GAP_SEC,
+        "ongoing": bool(known) and known[-1][1] and time.time() - known[-1][0] < GAP_SEC,
     }
 
 
@@ -228,6 +265,8 @@ def summary(days: int = 7) -> str:
             lines.append(f"• {_day(a)}, {_t(a)[-5:]}–{end} ({_hm(b - a)})")
     if blinks:
         lines.append(f"…і ще коротких блимань: {blinks}")
+    if hole := sum(b - a for a, b in st["unknown"]):
+        lines.append(f"Без даних (ноут вимкнений, станція офлайн): {_hm(hole)}")
     if st["supply"] or st["charging"]:
         lines += ["", "🔋 Станція"]
     if r := st["supply"]:
