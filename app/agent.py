@@ -24,6 +24,7 @@ TAKEOVER_SEC = 10 * 60
 HUNG_SEC = 6 * 60  # the bot here stopped writing its heartbeat: stuck, restart it
 RESUME_SEC = 15  # retained hub beat and takeover flag come right after connecting
 SELF_ECO_SEC = 2 * 60
+SCREEN_BACK_SEC = 10 * 60  # input after this long: the screen may have been off, set its brightness again
 NO_WINDOW = 0x08000000
 LAMP_METHODS = {"state", "power", "toggle", "bright", "ct", "rgb"}
 
@@ -66,6 +67,28 @@ def _publish_state() -> bool:
         return True
     except Exception:
         return False  # not connected yet or no internet: the hub sees the state get old
+
+
+def _fix_brightness(why: str) -> None:
+    def run():
+        try:
+            laptop.fix_brightness(wait=3)
+        except Exception as e:
+            log(f"агент, яскравість ({why}): {e!r}")
+
+    threading.Thread(target=run, daemon=True).start()
+
+
+def _screen_check(screen: dict) -> None:
+    # after a boot, a wake up from sleep or a long break the panel can stay dimmer than the slider says
+    now, idle = time.time(), laptop.idle_sec()
+    if idle is None:
+        return
+    resumed = now - screen["at"] > SCREEN_BACK_SEC  # the loop stood still: the laptop was asleep
+    back = screen["idle"] is not None and screen["idle"] >= SCREEN_BACK_SEC and idle < LOOP_SEC * 2
+    if screen["at"] == 0 or resumed or back:
+        _fix_brightness("старт" if screen["at"] == 0 else "сон" if resumed else "повернення")
+    screen.update(at=now, idle=idle)
 
 
 def _hub_alive() -> bool:
@@ -199,12 +222,14 @@ def main() -> None:
     takeover = Takeover()
     published = 0.0
     last_ac = None
+    screen = {"at": 0.0, "idle": None}
     while True:
         HEARTBEAT.write_text(str(int(time.time())))
         try:
             ac = laptop.power()[0]
             if (time.time() - published > STATE_SEC or ac != last_ac) and _publish_state():
                 published, last_ac = time.time(), ac
+            _screen_check(screen)
             takeover.check()
             if not takeover.active:  # the bot covering for the hub does both itself
                 _self_eco_check()

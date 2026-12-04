@@ -85,24 +85,37 @@ def is_eco() -> bool:
     return mode() != "normal"
 
 
-def run_mode(mode: str) -> None:
+def _powershell(*args: str, timeout: int) -> None:
     subprocess.run(
-        [
-            "powershell.exe",
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-WindowStyle",
-            "Hidden",
-            "-File",
-            str(ECO_PS1),
-            "-Mode",
-            mode,
-        ],
+        ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", *args],
         stdin=subprocess.DEVNULL,  # the bot's own stdin can be the agent's pipe
         creationflags=NO_WINDOW,
-        timeout=150,
+        timeout=timeout,
     )
+
+
+# windows keeps the plan's brightness on the slider, but after a boot, a wake up or a plan switch
+# while the screen was off the panel may stay at another level until the slider moves: move it for the user
+BRIGHTNESS_PS = """
+Start-Sleep -Seconds {wait}
+$m = Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightnessMethods -ErrorAction Stop | Select-Object -First 1
+$b = (Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightness | Select-Object -First 1).CurrentBrightness
+$near = if ($b -gt 0) {{ $b - 1 }} else {{ 1 }}
+Invoke-CimMethod -InputObject $m -MethodName WmiSetBrightness -Arguments @{{Timeout = 0; Brightness = [byte]$near}} | Out-Null
+Start-Sleep -Milliseconds 300
+Invoke-CimMethod -InputObject $m -MethodName WmiSetBrightness -Arguments @{{Timeout = 0; Brightness = [byte]$b}} | Out-Null
+"""
+
+
+def fix_brightness(wait: int = 0) -> None:
+    if user_session():  # no screen of the user's own before the logon
+        _powershell("-Command", BRIGHTNESS_PS.format(wait=wait), timeout=30 + wait)
+
+
+def run_mode(mode: str) -> None:
+    _powershell("-File", str(ECO_PS1), "-Mode", mode, timeout=150)
+    if mode != "min":
+        fix_brightness(wait=2)  # eco.ps1 has just woken the screen up
 
 
 class LASTINPUTINFO(ctypes.Structure):
