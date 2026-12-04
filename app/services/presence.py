@@ -76,6 +76,17 @@ def _loop() -> None:
         time.sleep(CHECK_SEC)
 
 
+def look_now(wait: float = 60) -> int | None:
+    # a full look right away (after waking up, once the network is back), then how long ago the phone was seen
+    deadline = time.time() + wait
+    while _lan() is None and time.time() < deadline:
+        time.sleep(2)
+    _seen["swept"] = 0.0
+    _check()
+    _seen["checked"] = True
+    return ago()
+
+
 def start() -> None:
     if _mac():
         threading.Thread(target=_loop, daemon=True, name="presence").start()

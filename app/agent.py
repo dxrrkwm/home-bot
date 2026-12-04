@@ -31,6 +31,7 @@ LAMP_METHODS = {"state", "power", "toggle", "bright", "ct", "rgb"}
 _hub = {"ts": 0.0}
 _was_covering = {"on": False}  # retained flag: the laptop ran the bot before this agent started
 _self_eco = {"since": None, "done": False}
+_away = {"on": False}
 
 
 def _lamp(method: str, *args):
@@ -39,7 +40,48 @@ def _lamp(method: str, *args):
     return light.with_lamp(lambda lamp: getattr(lamp, method)(*args))
 
 
-CALLS = {"run_mode": laptop.run_mode, "lamp": _lamp, "novus": prices.novus}
+HOME_SEC = 3 * 60  # the phone seen this recently after waking up: the user is back
+LOOK_SEC = 90  # awake this long after the timer: the phone joins the wi-fi, the hub sees the laptop
+
+
+def _away_sleep(wake_min: int) -> bool:
+    # nobody at home: the laptop sleeps and wakes up every wake_min minutes to look for the phone by itself,
+    # without the hub or the internet; the phone at home or a touch ends it
+    if _away["on"]:
+        return False
+    _away["on"] = True
+    threading.Thread(target=_away_loop, args=(wake_min * 60,), daemon=True, name="away_sleep").start()
+    return True
+
+
+def _away_loop(wake_sec: int) -> None:
+    time.sleep(3)  # the reply to the hub goes first
+    try:
+        while True:
+            log("агент: тебе нема, ноут спить")
+            touched, slept = laptop.last_input(), time.time()
+            laptop.suspend(wake_sec)
+            laptop.keep_awake(True)
+            # woken before the timer: a key, the lid or the power button, so somebody is here
+            home = time.time() - slept < wake_sec - 60
+            deadline = time.time() + LOOK_SEC
+            while not home and time.time() < deadline:
+                ago = presence.look_now()
+                _publish_state()
+                home = laptop.last_input() != touched or (ago is not None and ago < HOME_SEC)
+                time.sleep(10)
+            if home:
+                log("агент: прокинувся, ти вдома")
+                _publish_state()
+                return
+    except Exception as e:
+        log(f"агент, сон: {e!r}")
+    finally:
+        laptop.keep_awake(False)
+        _away["on"] = False
+
+
+CALLS = {"run_mode": laptop.run_mode, "lamp": _lamp, "novus": prices.novus, "away_sleep": _away_sleep}
 
 
 def _on_call(msg: dict) -> None:

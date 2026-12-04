@@ -60,6 +60,13 @@ def switch(mode: str) -> bool:
         return False
 
 
+def away_sleep(wake_min: int) -> bool:
+    # only when the bot runs elsewhere: a laptop running the bot itself must stay awake
+    if role.HAS_DEVICES:
+        return False
+    return bool(link.call("away_sleep", wake_min, timeout=30))
+
+
 def lamp():
     if not role.HAS_DEVICES:
         return link.Lamp()

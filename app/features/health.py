@@ -42,6 +42,8 @@ def _relay() -> dict:
 
 def _laptop() -> dict:
     s = devices.laptop_state()
+    if not s and presence.slept():
+        return _item("laptop", "Ноут", "ok", "спить, поки тебе нема (прокидається глянути, чи ти вдома)")
     if not s:
         return _item("laptop", "Ноут", "warn", link.OFFLINE)
     mode = {"normal": "звичайний", "eco": "Еко", "min": "Мінімум"}[s.get("mode") or ("eco" if s["eco"] else "normal")]

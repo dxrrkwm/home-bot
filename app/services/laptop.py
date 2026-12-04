@@ -118,6 +118,53 @@ def run_mode(mode: str) -> None:
         fix_brightness(wait=2)  # eco.ps1 has just woken the screen up
 
 
+class LUID_AND_ATTRIBUTES(ctypes.Structure):
+    _fields_ = [("LowPart", ctypes.c_ulong), ("HighPart", ctypes.c_long), ("Attributes", ctypes.c_ulong)]
+
+
+class TOKEN_PRIVILEGES(ctypes.Structure):
+    _fields_ = [("PrivilegeCount", ctypes.c_ulong), ("Privileges", LUID_AND_ATTRIBUTES)]
+
+
+def _allow_sleep() -> None:
+    # SetSuspendState needs the shutdown privilege switched on in the process token
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    token = ctypes.c_void_p()
+    advapi.OpenProcessToken(ctypes.c_void_p(-1), 0x20 | 0x8, ctypes.byref(token))  # this process: adjust | query
+    priv = TOKEN_PRIVILEGES(1, LUID_AND_ATTRIBUTES(0, 0, 2))  # enabled
+    advapi.LookupPrivilegeValueW(None, "SeShutdownPrivilege", ctypes.byref(priv.Privileges))
+    advapi.AdjustTokenPrivileges(token, False, ctypes.byref(priv), 0, None, None)
+    err = ctypes.get_last_error()
+    ctypes.windll.kernel32.CloseHandle(token)
+    if err:
+        raise OSError(f"SeShutdownPrivilege: {err}")
+
+
+def suspend(wake_after: int | None = None) -> None:
+    # sleep (S3), the laptop takes about 1-2 W instead of ~30; with wake_after it wakes up by itself
+    # (wake timers are allowed on mains, and the station counts as mains). returns once it is awake again
+    kernel = ctypes.windll.kernel32
+    timer = None
+    if wake_after:
+        timer = kernel.CreateWaitableTimerW(None, True, None)
+        due = ctypes.c_int64(-int(wake_after) * 10_000_000)  # relative, in 100 ns
+        kernel.SetWaitableTimer(timer, ctypes.byref(due), 0, None, None, True)
+    _allow_sleep()
+    try:
+        if not ctypes.windll.powrprof.SetSuspendState(False, False, False):
+            raise OSError(f"SetSuspendState: {ctypes.GetLastError()}")
+    finally:
+        if timer:
+            kernel.CancelWaitableTimer(timer)
+            kernel.CloseHandle(timer)
+
+
+def keep_awake(on: bool) -> None:
+    # after waking up by the timer windows sleeps again in ~2 min unless someone needs the system
+    flags = 0x80000000 | (0x1 if on else 0)  # continuous | system required
+    ctypes.windll.kernel32.SetThreadExecutionState(flags)
+
+
 class LASTINPUTINFO(ctypes.Structure):
     _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
 
@@ -129,13 +176,18 @@ def user_session() -> bool:
     return sid.value != 0
 
 
+def last_input() -> int:
+    # a tick count that changes with every key or mouse input
+    info = LASTINPUTINFO(ctypes.sizeof(LASTINPUTINFO), 0)
+    ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info))
+    return info.dwTime
+
+
 def idle_sec() -> int | None:
     # since the last key or mouse input in this session, None when there is no user session
     if not user_session():
         return None
-    info = LASTINPUTINFO(ctypes.sizeof(LASTINPUTINFO), 0)
-    ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info))
-    return (ctypes.windll.kernel32.GetTickCount() - info.dwTime) // 1000
+    return (ctypes.windll.kernel32.GetTickCount() - last_input()) // 1000
 
 
 def snapshot() -> dict:

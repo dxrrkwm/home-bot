@@ -53,6 +53,11 @@ def _grid(s: dict | None, laptop_ac: bool) -> bool | None:
     return laptop_ac and not (s and s.get("online") and station.mode_of(s) == "supply")
 
 
+def no_grid() -> bool:
+    # the station runs on its battery right now (as far as the bot knows)
+    return _grid(monitor.last, devices.power()[0]) is False
+
+
 def _day_segments(intervals: list, day: dt.date) -> list[list[int]]:
     # [start, end] in minutes from midnight of this day
     start = dt.datetime.combine(day, dt.time())
