@@ -4,9 +4,11 @@ import json
 import re
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
+from app import link, role
 from app.paths import ROOT
 
 SETTINGS = ROOT / "prices.json"
@@ -124,6 +126,16 @@ def _novus(store: int, cat: str) -> list:
         page += 1
 
 
+def novus(store: int, cat: str) -> list:
+    # zakaz.ua turns away the hub abroad (403/404 since 2026-12-02), the laptop at home asks for it then
+    try:
+        return _novus(store, cat)
+    except urllib.error.HTTPError as e:
+        if e.code not in (403, 404) or role.HAS_DEVICES:
+            raise
+        return link.call("novus", store, cat, timeout=120)
+
+
 def _fit(item: dict, group: dict, pack: int) -> dict | None:
     # price for one piece (with a "from N pieces" offer if a pack covers it) and the value compared to the target
     text = f"{item['t']} {item['size']}"
@@ -159,7 +171,7 @@ def check() -> dict:
         found = []
         for name, load in (
             ("Сільпо", lambda: _silpo(group["silpo"])),
-            ("Novus", lambda: _novus(cfg["novus_store"], group["novus"])),
+            ("Novus", lambda: novus(cfg["novus_store"], group["novus"])),
         ):
             try:
                 found += load()

@@ -14,7 +14,7 @@ from app.features import light, money
 from app.log import log
 from app.main import SINGLE_INSTANCE_PORT as BOT_PORT
 from app.paths import HEARTBEAT, ROOT, TAKEOVER_HEARTBEAT
-from app.services import laptop, presence
+from app.services import laptop, presence, prices
 from app.telegram import Ctx
 
 SINGLE_INSTANCE_PORT = BOT_PORT + 1  # the bot itself takes main's port when it covers for the hub
@@ -39,7 +39,7 @@ def _lamp(method: str, *args):
     return light.with_lamp(lambda lamp: getattr(lamp, method)(*args))
 
 
-CALLS = {"run_mode": laptop.run_mode, "lamp": _lamp}
+CALLS = {"run_mode": laptop.run_mode, "lamp": _lamp, "novus": prices.novus}
 
 
 def _on_call(msg: dict) -> None:
