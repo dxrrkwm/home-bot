@@ -6,7 +6,7 @@ import threading
 import time
 
 from app import config, devices
-from app.features import light, money, reminders
+from app.features import light, money, presence, reminders
 from app.features import sleep as band_sleep
 from app.log import log
 from app.services import outage, pills, planner, shifts, sleep, sleepmode
@@ -29,10 +29,12 @@ SUNRISE_STEPS = [(1, 0), (10, 40), (30, 40), (60, 40), (80, 40)]  # (brightness,
 WARM_K = 2700
 AUTO_WAKE_AFTER_SEC = 30 * 60
 AUTO_IDLE_SEC = 40 * 60  # the laptop untouched this long at night: probably asleep, messages go silent
-AUTO_BACK_SEC = 2 * 60  # input again: awake
+AWAKE_SEC = 3 * 60  # this long at the laptop without long breaks: the user is up
+AWAKE_GAP_SEC = 90
 AUTO_NIGHT = (23, 7)  # hours when idle means sleep, plus a few hours after a night shift
 AUTO_AFTER_NIGHT = dt.timedelta(hours=4)
-AUTO_BRIEF_SEC = 3 * 3600  # an automatic sleep this long gets the morning brief when it ends
+AUTO_BRIEF_SEC = 3 * 3600  # a sleep this long ends with the morning brief and the light
+BAND_WOKE_SEC = 4 * 3600  # "встав" out of the sleep mode takes the band's sleep that ended this recently
 STEPS_GOAL = 8000  # config.json "steps_goal" overrides
 FRESH_SEC = (
     10 * 60
@@ -117,8 +119,10 @@ def _lamp_off() -> None:
 
 
 def _sunrise() -> None:
-    # warm light from 1% up, a couple of minutes, so waking up is not a flash
+    # warm light from 1% up, a couple of minutes, so waking up is not a flash; a lamp already on stays as it is
     try:
+        if light.with_lamp(lambda lamp: lamp.state()).get("on"):
+            return
         light.with_lamp(lambda lamp: (lamp.power(True), lamp.ct(WARM_K)))
         for bright, wait in SUNRISE_STEPS:
             time.sleep(wait)
@@ -148,11 +152,23 @@ def _short(text: str, size: int = 40) -> str:
     return text if len(text) <= size else text[: size - 1].rstrip() + "…"
 
 
-def _brief(session: dict) -> str:
+def _band_session() -> dict | None:
+    # the band's last sleep when it ended not long ago: "встав" without "сплю" before it
+    data = sleep.cached() or {"days": []}
+    ends = [g for d in data["days"] for g in d["segments"] if g["dur"] >= band_sleep.MIN_SLEEP]
+    last = max(ends, key=lambda g: g["end"], default=None)
+    if last and time.time() - last["end"] < BAND_WOKE_SEC:
+        return {"from": last["start"], "to": last["end"], "eco": False}
+    return None
+
+
+def _brief(session: dict | None) -> str:
     now = dt.datetime.now()
-    a, b = dt.datetime.fromtimestamp(session["from"]), dt.datetime.fromtimestamp(session["to"])
-    mins = int((b - a).total_seconds() // 60)
-    lines = [f"☀️ Доброго ранку! Спав {band_sleep.hm(mins)} ({a:%H:%M}–{b:%H:%M})."]
+    lines = ["☀️ Доброго ранку!"]
+    if session:
+        a, b = dt.datetime.fromtimestamp(session["from"]), dt.datetime.fromtimestamp(session["to"])
+        mins = int((b - a).total_seconds() // 60)
+        lines[0] += f" Спав {band_sleep.hm(mins)} ({a:%H:%M}–{b:%H:%M})."
     if d := debt():
         lines.append(f"Недосип за {d[1]} дн.: {band_sleep.hm(d[0])}." if d[0] else "За тиждень висипаєшся 👍")
     cur, nxt = shifts.current(now), shifts.upcoming(now)
@@ -164,7 +180,8 @@ def _brief(session: dict) -> str:
         lines.append("Сьогодні вихідний.")
     today = now.date()
     # doses of today that were held during the sleep or are still ahead
-    after = f"{a:%H:%M}" if a.date() == today else "00:00"
+    start = dt.datetime.fromtimestamp(session["from"]) if session else now
+    after = f"{start:%H:%M}" if start.date() == today else "00:00"
     doses = [f"{m['name']} {t}" for m in pills.meds() if pills.is_day(m, today) for t in m["times"] if t >= after]
     if doses:
         lines.append("💊 " + ", ".join(doses))
@@ -180,14 +197,13 @@ def _brief(session: dict) -> str:
     return "\n".join(lines)
 
 
-def wake_up(ctx: Ctx, lamp: bool = True) -> None:
-    session = sleepmode.end()
-    if not session:
-        ctx.send("☀️ Ти й так не в режимі сну.")
-        return
-    ctx.send(_brief(session))
+def wake_up(ctx: Ctx, lamp: bool = True, note: str = "") -> None:
+    # without "сплю" before it the morning goes the same way: the band's sleep, the light, the laptop out of min
+    session = sleepmode.end() or _band_session()
+    ctx.send(_brief(session) + note)
     ac = devices.power()[0]
-    back = session["eco"] and ac is not None
+    # "Мінімум" instead of "сплю" before the sleep also ends here
+    back = ac is not None and (bool(session and session["eco"]) or devices.mode() == "min")
 
     def run():
         if lamp:
@@ -295,18 +311,39 @@ def _finish() -> None:
     _changed()
 
 
+def _sleepy(now: dt.datetime) -> bool:
+    # "Мінімум" with the phone at home is how the user often goes to bed, at any hour
+    ago = devices.phone_ago()
+    return _sleepy_hours(now) or (devices.mode() == "min" and ago is not None and ago < presence.AWAY_SEC)
+
+
+_use = {"since": None}
+
+
+def _awake(idle: int | None) -> bool:
+    # a few minutes at the laptop, not a single touch at night
+    if idle is None or idle > AWAKE_GAP_SEC:
+        _use["since"] = None
+        return False
+    _use["since"] = _use["since"] or time.time() - idle
+    return time.time() - _use["since"] >= AWAKE_SEC
+
+
 def _auto(ctx: Ctx) -> None:
-    # the laptop tells when nobody uses it: silent messages at night, sound back on the first touch
+    # the laptop tells when nobody uses it: silent messages while asleep, and when the user is up at it again
+    # the sleep ends, a long one with the morning brief and the light, even after "сплю"
     idle = devices.idle_sec()
+    awake = _awake(idle)
     if idle is None:
         return
     since = sleepmode.since()
-    if since and sleepmode.is_auto() and idle < AUTO_BACK_SEC:
+    if since and awake:
         if time.time() - since >= AUTO_BRIEF_SEC:
-            wake_up(ctx, lamp=False)
-        else:
+            log("сон: за ноутом після сну, ранок")
+            wake_up(ctx, note="\n(бачу, що ти за ноутом)")
+        elif sleepmode.is_auto():
             _finish()
-    elif not since and idle >= AUTO_IDLE_SEC and _sleepy_hours(dt.datetime.now()):
+    elif not since and idle >= AUTO_IDLE_SEC and _sleepy(dt.datetime.now()):
         sleepmode.begin(eco_by_us=False, auto=True, since=time.time() - idle)
         log("сон: ноут без руху вночі, повідомлення без звуку")
         _changed()
