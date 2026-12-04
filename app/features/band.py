@@ -152,23 +152,23 @@ def _short(text: str, size: int = 40) -> str:
     return text if len(text) <= size else text[: size - 1].rstrip() + "…"
 
 
-def _band_session() -> dict | None:
-    # the band's last sleep when it ended not long ago: "встав" without "сплю" before it
+def _band_sleep() -> dict | None:
+    # the band's last sleep when it ended not long ago, with the score of its day
     data = sleep.cached() or {"days": []}
-    ends = [g for d in data["days"] for g in d["segments"] if g["dur"] >= band_sleep.MIN_SLEEP]
+    ends = [g for g in band_sleep.segments(data) if g["dur"] >= band_sleep.MIN_SLEEP]
     last = max(ends, key=lambda g: g["end"], default=None)
-    if last and time.time() - last["end"] < BAND_WOKE_SEC:
-        return {"from": last["start"], "to": last["end"], "eco": False}
-    return None
+    return last if last and time.time() - last["end"] < BAND_WOKE_SEC else None
 
 
-def _brief(session: dict | None) -> str:
+def _brief(session: dict | None, band: dict | None = None) -> str:
     now = dt.datetime.now()
     lines = ["☀️ Доброго ранку!"]
     if session:
         a, b = dt.datetime.fromtimestamp(session["from"]), dt.datetime.fromtimestamp(session["to"])
         mins = int((b - a).total_seconds() // 60)
         lines[0] += f" Спав {band_sleep.hm(mins)} ({a:%H:%M}–{b:%H:%M})."
+    if band:  # score, stages and pulse instead of a separate message from the band
+        lines += band_sleep.describe(band, sleep.cached()).splitlines()[1:]
     if d := debt():
         lines.append(f"Недосип за {d[1]} дн.: {band_sleep.hm(d[0])}." if d[0] else "За тиждень висипаєшся 👍")
     cur, nxt = shifts.current(now), shifts.upcoming(now)
@@ -199,8 +199,14 @@ def _brief(session: dict | None) -> str:
 
 def wake_up(ctx: Ctx, lamp: bool = True, note: str = "") -> None:
     # without "сплю" before it the morning goes the same way: the band's sleep, the light, the laptop out of min
-    session = sleepmode.end() or _band_session()
-    ctx.send(_brief(session) + note)
+    session = sleepmode.end()
+    band = _band_sleep()
+    if band and (not session or band["end"] > session["from"]):
+        # the band knows better when the sleep really began and ended
+        session = {**(session or {"eco": False}), "from": band["start"], "to": band["end"]}
+    else:
+        band = None
+    ctx.send(_brief(session, band) + note)
     ac = devices.power()[0]
     # "Мінімум" instead of "сплю" before the sleep also ends here
     back = ac is not None and (bool(session and session["eco"]) or devices.mode() == "min")

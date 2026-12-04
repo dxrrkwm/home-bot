@@ -5,7 +5,7 @@ import time
 
 from app.log import log
 from app.paths import ROOT
-from app.services import sleep
+from app.services import sleep, sleepmode
 from app.telegram import Ctx
 
 SHOW, FORCE = "sleep", "sleep:force"
@@ -31,7 +31,7 @@ def clock(ts: int, tz: int) -> str:
     return dt.datetime.fromtimestamp(ts + tz, dt.UTC).strftime("%H:%M")
 
 
-def _sleeps(data: dict) -> list:
+def segments(data: dict) -> list:
     # every segment with the score of its day (the app scores only the main sleep of a day)
     out = []
     for day in data["days"]:
@@ -67,7 +67,7 @@ def summary() -> str:
         return "😴 Сон ще не підключений: потрібен вхід у Xiaomi (python -m app.services.sleep login)."
     if not data or not data["days"]:
         return "😴 Ще не бачу сну — зараз підтягну з Mi Fitness."
-    sleeps = _sleeps(data)
+    sleeps = segments(data)
     last = next((g for g in reversed(sleeps) if g["dur"] >= MIN_SLEEP), sleeps[-1])
     upd = dt.datetime.fromtimestamp(data["ts"]).strftime("%d.%m %H:%M")
     woke = time.strftime("%d.%m", time.gmtime(last["end"] + last["tz"]))
@@ -86,7 +86,7 @@ def _announced() -> int | None:
 
 
 def _announce(ctx: Ctx, data: dict) -> None:
-    sleeps = _sleeps(data)
+    sleeps = segments(data)
     if not sleeps:
         return
     last = _announced()
@@ -94,7 +94,7 @@ def _announce(ctx: Ctx, data: dict) -> None:
     if last is None:  # first run: history is not news
         return
     new = [g for g in sleeps if g["end"] > last and g["dur"] >= MIN_SLEEP and time.time() - g["end"] < FRESH_SEC]
-    if new:
+    if new and not sleepmode.active():  # still asleep for the bot: the morning brief will carry it
         ctx.send(describe(new[-1], data))
 
 
@@ -157,7 +157,7 @@ def panel_data() -> dict | None:
     data = sleep.cached()
     if not data or not data["days"]:
         return None
-    sleeps = _sleeps(data)
+    sleeps = segments(data)
     since = (dt.date.today() - dt.timedelta(days=PANEL_DAYS - 1)).isoformat()
     days = [
         {k: d[k] for k in ("day", "score", "total", "deep", "light", "rem", "awake", "hr")}
