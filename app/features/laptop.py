@@ -42,7 +42,8 @@ def tick(ctx: Ctx) -> None:
     back = "normal" if devices.power()[0] else "eco"
 
     def run():
-        if devices.switch(back):
+        # after a sleep the morning brief comes on its own, no need for a second message
+        if devices.switch(back) and not sleepmode.active():
             ctx.send(f"👋 З поверненням! Ноут знову: {NAMES[back]}.")
 
     threading.Thread(target=run, daemon=True).start()

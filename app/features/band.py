@@ -345,7 +345,7 @@ def _auto(ctx: Ctx) -> None:
             _finish()
     elif not since and idle >= AUTO_IDLE_SEC and _sleepy(dt.datetime.now()):
         sleepmode.begin(eco_by_us=False, auto=True, since=time.time() - idle)
-        log("сон: ноут без руху вночі, повідомлення без звуку")
+        log("сон: ноут без руху, повідомлення без звуку")
         _changed()
 
 
@@ -359,7 +359,8 @@ def tick(ctx: Ctx) -> None:
         data = sleep.cached() or {"days": []}
         ends = [g["end"] for d in data["days"] for g in d["segments"] if g["end"] > since]
         if ends and time.time() - max(ends) > AUTO_WAKE_AFTER_SEC:
-            wake_up(ctx, lamp=False)
+            idle = devices.idle_sec()
+            wake_up(ctx, lamp=idle is not None and idle <= AWAKE_GAP_SEC)  # the light only for someone at the laptop
         return
     _tips(ctx)
 
