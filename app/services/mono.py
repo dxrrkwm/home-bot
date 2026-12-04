@@ -160,9 +160,26 @@ def _due(bill, today):
     return _next_day(bill["day"], today)
 
 
+PAID_BEFORE_DAYS = 10  # a bill paid this early still counts for its day
+
+
+def _matches(r, bill):
+    return bool(bill.get("match")) and bill["match"].lower() in r["description"].lower()
+
+
 def _paid_bill(r, bills):
     # the bill itself is not daily spending, it is put aside before its day
-    return any(b.get("match") and b["match"].lower() in r["description"].lower() for b in bills)
+    return any(_matches(r, b) for b in bills)
+
+
+def _left_to_pay(bill, due, rows):
+    # what is still to go out for the bill: the statement already shows it paid in full or in part
+    since = (due - dt.timedelta(days=PAID_BEFORE_DAYS)).isoformat()
+    paid = -sum(
+        float(r["amount"]) for r in rows if r["time"][:10] >= since and float(r["amount"]) < 0 and _matches(r, bill)
+    )
+    left = bill["sum"] - paid
+    return left if left > bill["sum"] * 0.1 else 0  # the price changes a bit with the exchange rate
 
 
 def allowance(payday, bills, goals_list):
@@ -177,16 +194,18 @@ def allowance(payday, bills, goals_list):
     today = dt.date.today()
     pay = _next_day(payday, today + dt.timedelta(days=1))
     days = (pay - today).days
+    rows = list(_read_csv().values())
     spent = -sum(
         float(r["amount"])
-        for r in _read_csv().values()
+        for r in rows
         if _is_daily_spend(r) and not _paid_bill(r, bills) and r["time"][:10] == today.isoformat()
     )
     reserve = []
     for b in bills:
         due = _due(b, today)
-        if due and due < pay:
-            reserve.append({"n": b["name"], "sum": b["sum"], "when": _date(due)})
+        left = due and due < pay and _left_to_pay(b, due, rows)
+        if left:
+            reserve.append({"n": b["name"], "sum": round(left), "when": _date(due)})
     start = white["balance"] + spent
     free = start - sum(r["sum"] for r in reserve)
     # the goals are put aside only when they fit, the bills come first

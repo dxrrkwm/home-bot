@@ -38,6 +38,7 @@ CONFIG_KEYS = [
     "pay",
     "plan",
     "steps_goal",
+    "bills",
 ]
 PUSH_SEC = 60
 
