@@ -163,6 +163,13 @@ def salary(year: int, month: int, pay: dict) -> dict | None:
     def extra(hours_, rate, over_rate, limit):
         return min(hours_, limit) * rate + max(0, hours_ - limit) * over_rate
 
+    # extra shifts first fill the month's norm (day hours first) and are paid as base, only the rest as extra
+    gap = max(0, pay.get("norm", 180) - h["day"] - h["night"])
+    for kind in ("day", "night"):
+        moved = min(gap, h["extra_" + kind])
+        h[kind] += moved
+        h["extra_" + kind] -= moved
+        gap -= moved
     base = h["day"] * pay["day"] + h["night"] * pay["night"]
     add = extra(h["extra_day"], pay["extra_day"], pay["extra_day_over"], pay["extra_day_limit"])
     add += extra(h["extra_night"], pay["extra_night"], pay["extra_night_over"], pay["extra_night_limit"])
