@@ -34,11 +34,18 @@ SAMPLE_FIELDS = (
     "inv_temp",
 )
 
+# every connection of the bot goes under this lock: a reader in another thread kept the minute sample
+# out with "database is locked"
 _lock = threading.Lock()
+_ready = {"done": False}
 
 
 def _connect() -> sqlite3.Connection:
-    db = sqlite3.connect(DB, timeout=10)
+    db = sqlite3.connect(DB, timeout=30)
+    if _ready["done"]:
+        return db
+    # wal: readers never block the writer, also from another process
+    db.execute("pragma journal_mode=wal")
     db.execute(f"create table if not exists samples (ts integer, {', '.join(SAMPLE_FIELDS)})")
     have = {r[1] for r in db.execute("pragma table_info(samples)")}
     for field in SAMPLE_FIELDS:
@@ -47,7 +54,17 @@ def _connect() -> sqlite3.Connection:
     db.execute("create table if not exists events (ts integer, kind text, detail text)")
     db.execute("create index if not exists samples_ts on samples (ts)")
     db.execute("create index if not exists events_ts on events (ts)")
+    db.commit()
+    _ready["done"] = True
     return db
+
+
+def checkpoint() -> None:
+    # everything from the wal file into power.db itself, before the file is copied somewhere
+    with _lock:
+        db = _connect()
+        db.execute("pragma wal_checkpoint(truncate)")
+        db.close()
 
 
 SAMPLE_COLS = ", ".join(("ts",) + SAMPLE_FIELDS)
@@ -55,12 +72,13 @@ SAMPLE_COLS = ", ".join(("ts",) + SAMPLE_FIELDS)
 
 def export(since: float, db_path=None) -> dict:
     # samples and events from a moment on, to hand to another machine
-    db = sqlite3.connect(db_path) if db_path else _connect()
-    out = {
-        "samples": db.execute(f"select {SAMPLE_COLS} from samples where ts >= ?", (int(since),)).fetchall(),
-        "events": db.execute("select ts, kind, detail from events where ts >= ?", (int(since),)).fetchall(),
-    }
-    db.close()
+    with _lock:
+        db = sqlite3.connect(db_path) if db_path else _connect()
+        out = {
+            "samples": db.execute(f"select {SAMPLE_COLS} from samples where ts >= ?", (int(since),)).fetchall(),
+            "events": db.execute("select ts, kind, detail from events where ts >= ?", (int(since),)).fetchall(),
+        }
+        db.close()
     return out
 
 
@@ -97,11 +115,12 @@ def event(kind: str, detail: str = "", ts: float | None = None) -> None:
 
 
 def _rows(since: float) -> tuple[list, list]:
-    db = _connect()
-    db.row_factory = sqlite3.Row
-    samples = db.execute("select * from samples where ts >= ? order by ts", (since,)).fetchall()
-    events = db.execute("select * from events where ts >= ? order by ts", (since,)).fetchall()
-    db.close()
+    with _lock:
+        db = _connect()
+        db.row_factory = sqlite3.Row
+        samples = db.execute("select * from samples where ts >= ? order by ts", (since,)).fetchall()
+        events = db.execute("select * from events where ts >= ? order by ts", (since,)).fetchall()
+        db.close()
     return samples, events
 
 

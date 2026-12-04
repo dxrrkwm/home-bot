@@ -39,6 +39,8 @@ def pack(out: Path, only: list | None = None) -> None:
         if not only:
             z.writestr("config.json", json.dumps(cfg, ensure_ascii=False, indent=2))
         for name in only or sync.FILES + EXTRA:
+            if name == "power.db":
+                powerlog.checkpoint()
             if (ROOT / name).exists():
                 z.write(ROOT / name, name)
     passphrase = "-".join(secrets.token_hex(3) for _ in range(4))
